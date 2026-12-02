@@ -1,21 +1,26 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { checkAnchors } from "./check-anchors.js";
 import { adjustHex, bookUrl, chapterCandidates, formatVolume, getBookIdFromLocation, mix } from "../js/core/utils.js";
 import { chapterNumbers, visibleLength, withCharCount } from "../tools/count-volume.js";
 import { AudioController, audioTrackId, getSliderPercent, isPrimarySliderPointer } from "../js/reader/audio.js";
 import {
+  clearBookProgress,
   getLegacyLastChapter,
   loadAgeGate,
   loadReaderSettings,
   loadTheme,
   loadReadingProgress,
+  reloadScrollPercent,
   saveAgeGateConfirmed,
   saveBookProgress,
   READER_FONTS,
   saveReaderSettings,
   STANDARD_THEMES
 } from "../js/core/storage.js";
-import { ChapterResolver } from "../js/data/books.js";
+import { ChapterResolver, loadBookInfo, loadLibraryBooks } from "../js/data/books.js";
 
 class MemoryStorage {
   constructor() {
@@ -40,6 +45,7 @@ class MemoryStorage {
 }
 
 globalThis.localStorage = new MemoryStorage();
+globalThis.sessionStorage = new MemoryStorage();
 
 assert.deepEqual(chapterCandidates(7), ["7.html", "07.html", "007.html", "0007.html"]);
 assert.deepEqual(chapterCandidates(0), ["0.html", "00.html", "000.html", "0000.html"]);
@@ -238,11 +244,16 @@ assert.deepEqual(loadTheme().value, {
 });
 
 saveBookProgress("mondschein", { chapter: 12, scrollPercent: 47.4, timestamp: 123 });
+assert.equal(reloadScrollPercent("mondschein", 12, { chapter: 12, scrollPercent: 80 }), 47, "Перезагрузка использует позицию своей вкладки");
+assert.equal(reloadScrollPercent("mondschein", 13, { chapter: 12, scrollPercent: 80 }), 0, "Позиция другой главы не переносится");
+assert.equal(reloadScrollPercent("other", 12, { chapter: 12, scrollPercent: 22 }), 22, "Старая закладка доступна без записи этой вкладки");
 assert.deepEqual(loadReadingProgress().value.mondschein, {
   chapter: 12,
   scrollPercent: 47,
   timestamp: 123
 });
+clearBookProgress("mondschein");
+assert.equal(reloadScrollPercent("mondschein", 12, loadReadingProgress().value.mondschein), 0);
 localStorage.setItem("readingProgress", JSON.stringify({
   mondschein: { chapter: 16, scrollPercent: 105, timestamp: 456 },
   broken: { chapter: "nope", scrollPercent: 50, timestamp: 1 }
@@ -412,5 +423,55 @@ assert.equal(
   '{\n  "totalChapters": 3,\n  "charCount": 9,\n  "tags": ["a", "b"]\n}'
 );
 assert.equal(JSON.parse(withCharCount('{\n  "id": "x",\n  "totalChapters": 3\n}', 5)).charCount, 5);
+
+const catalogEntries = ["old", "missing", { id: "inline", tags: ["legacy"], published: false }, "broken", "offline", "draft", "new"];
+const metadata = {
+  "./books/index.json": { books: catalogEntries, lastUpdated: "2026-12-01" },
+  "./books/old/info.json": { title: "Старая книга" },
+  "./books/inline/info.json": { id: "alternate-id" },
+  "./books/draft/info.json": { published: false },
+  "./books/new/info.json": { published: true }
+};
+globalThis.fetch = async (url) => {
+  if (url.includes("/offline/")) throw new TypeError("Network unavailable");
+  if (url.includes("/broken/")) return new Response("{", { status: 200 });
+  return Object.hasOwn(metadata, url) ? Response.json(metadata[url]) : new Response(null, { status: 404 });
+};
+const catalog = await loadLibraryBooks();
+assert.equal(catalog.lastUpdated, "2026-12-01");
+assert.deepEqual(catalog.books.map((book) => book.folderId), ["old", "inline", "new"]);
+assert.deepEqual(catalog.books[1], { id: "alternate-id", folderId: "inline", tags: ["legacy"], published: true });
+assert.equal((await loadBookInfo("draft")).published, false, "Прямая ссылка открывает метаданные скрытой книги");
+metadata["./books/missing/info.json"] = { published: true };
+assert.deepEqual((await loadLibraryBooks()).books.map((book) => book.folderId), ["old", "missing", "inline", "new"]);
+delete metadata["./books/missing/info.json"];
+metadata["./books/index.json"].books = ["missing", "draft"];
+assert.deepEqual((await loadLibraryBooks()).books, []);
+delete metadata["./books/index.json"];
+await assert.rejects(loadLibraryBooks, /index\.json.*404/);
+
+const anchorRoot = mkdtempSync(join(tmpdir(), "litoverlay-anchors-"));
+try {
+  const book = join(anchorRoot, "sample");
+  const chapters = join(book, "chapters");
+  mkdirSync(chapters, { recursive: true });
+  writeFileSync(join(book, "hint-rules.json"), JSON.stringify({ hints: [{ chapter: 1, text: "маяк" }] }));
+  writeFileSync(join(book, "media-rules.json"), JSON.stringify({ media: [{ chapter: 0, anchor: "предисловие" }] }));
+  writeFileSync(join(chapters, "0000.html"), "<p>Короткое предисловие</p>");
+  let file = join(chapters, "chapter.tmp");
+  writeFileSync(file, "<p>На берегу маяк.</p>");
+  for (const name of ["1.html", "01.html", "001.html", "0001.html"]) {
+    const next = join(chapters, name);
+    renameSync(file, next);
+    file = next;
+    assert.deepEqual(checkAnchors(anchorRoot), { problems: [], stats: { books: 1, hints: 1, media: 1, files: 0 } });
+  }
+  rmSync(file);
+  const { problems } = checkAnchors(anchorRoot);
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /файл главы не найден/);
+} finally {
+  rmSync(anchorRoot, { recursive: true, force: true });
+}
 
 console.log("Unit checks passed.");

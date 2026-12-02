@@ -61,8 +61,20 @@ await send("Network.enable");
 await send("Network.setCacheDisabled", { cacheDisabled: true });
 await send("Page.addScriptToEvaluateOnNewDocument", {
   source: `
+    const fetchResource = window.fetch.bind(window);
+    window.fetch = async (url, options) => {
+      const path = new URL(url, location.href).pathname;
+      if (path.endsWith("/books/mondschein/info.json")) return new Response(null, { status: 404 });
+      const response = await fetchResource(url, options);
+      if (path.endsWith("/books/digitalfever/info.json")) {
+        return Response.json({ ...await response.json(), published: false });
+      }
+      return response;
+    };
     localStorage.setItem("readingProgress", JSON.stringify({
-      mondschein: { chapter: 15, scrollPercent: 42, timestamp: Date.now() }
+      train: { chapter: 1, scrollPercent: 42, timestamp: Date.now() },
+      digitalfever: { chapter: 1, scrollPercent: 30, timestamp: Date.now() },
+      mondschein: { chapter: 15, scrollPercent: 60, timestamp: Date.now() }
     }));
     localStorage.setItem("litoverlay:v2:readState", JSON.stringify({ completed: {}, highlights: {} }));
     localStorage.setItem("litoverlay:v2:library", JSON.stringify({ view: "list" }));
@@ -89,6 +101,7 @@ const before = await evaluate(`(() => {
     metaIcons: document.querySelectorAll('.book-meta-item svg').length,
     metaTexts: [...document.querySelectorAll('.book-meta-item')].map((node) => node.textContent.trim()),
     bookLinks: [...document.querySelectorAll('.book-title-link')].map((node) => node.getAttribute('href')),
+    continueBookIds: [...document.querySelectorAll('[data-clear-progress]')].map((node) => node.dataset.clearProgress),
     coverOpacity: coverStyle.opacity,
     coverTransitionProperty: coverStyle.transitionProperty,
     coverTransitionDuration: coverStyle.transitionDuration,
@@ -181,7 +194,10 @@ const searchValue = await evaluate(`(() => {
   const input = document.querySelector('[data-library-search]');
   const clear = document.querySelector('[data-library-search-clear]');
   const beforeCount = document.querySelectorAll('.book-card').length;
-  input.value = 'mondschein';
+  input.value = 'Цифровая лихорадка';
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  const hiddenMatches = document.querySelectorAll('.book-card').length;
+  input.value = 'гармония';
   input.dispatchEvent(new Event('input', { bubbles: true }));
   const afterFilterCount = document.querySelectorAll('.book-card').length;
   const visibleAfterInput = !clear.hidden;
@@ -190,6 +206,7 @@ const searchValue = await evaluate(`(() => {
   return {
     inputType: input.type,
     beforeCount,
+    hiddenMatches,
     afterFilterCount,
     visibleAfterInput,
     clearHiddenAfterClick: clear.hidden,
@@ -222,13 +239,19 @@ const continueValue = await evaluate(`(() => {
   };
 })()`);
 
+await send("Page.navigate", { url: new URL("book.html?id=digitalfever&chapter=1", targetUrl).href });
+await waitFor("document.querySelector('[data-confirm]') || document.querySelector('[data-chapter-content] h2')");
+await evaluate("document.querySelector('[data-confirm]')?.click()");
+await waitFor("document.querySelector('[data-chapter-content] h2')?.textContent === 'Цифровая лихорадка'");
+
+await send("Page.navigate", { url: new URL("book.html?id=mondschein", targetUrl).href });
+await waitFor("document.querySelector('.error-state h2')?.textContent === 'Не удалось открыть книгу'");
+await evaluate("document.querySelector('.error-state a[href=\"./index.html\"]').click()");
+await waitFor("document.querySelector('.book-title-link[href=\"./book.html?id=train\"]')");
 socket.close();
 
-assert.ok(before.cards > 0, "Expected library cards");
-assert.ok(before.bookLinks.includes("./book.html?id=hellfire"), `Expected hellfire card link to keep book id: ${JSON.stringify(before)}`);
-assert.ok(before.bookLinks.includes("./book.html?id=train"), `Expected train card link to keep book id: ${JSON.stringify(before)}`);
-assert.ok(before.bookLinks.includes("./book.html?id=mondschein"), `Expected mondschein card link to keep book id: ${JSON.stringify(before)}`);
-assert.ok(before.bookLinks.includes("./book.html?id=digitalfever"), `Expected digitalfever card link to keep book id: ${JSON.stringify(before)}`);
+assert.deepEqual(before.bookLinks, ["./book.html?id=hellfire", "./book.html?id=train"]);
+assert.deepEqual(before.continueBookIds, ["train"], "Скрытые и отсутствующие книги не попадают в продолжение чтения");
 assert.ok(before.metaItems >= before.cards * 3, `Expected metadata rows, got ${JSON.stringify(before)}`);
 assert.equal(before.metaIcons, before.metaItems, `Expected every metadata item to have an icon: ${JSON.stringify(before)}`);
 assert.ok(before.metaTexts.some((text) => /\d+ глав/.test(text) || /\d+ глава/.test(text) || /\d+ главы/.test(text)), `Expected chapter metadata: ${JSON.stringify(before)}`);
@@ -267,10 +290,11 @@ assert.deepEqual(continueValue.confirmLabels, ["Удалить", "Отмена"]
 assert.equal(continueValue.removedAfterCancel, true, `Expected inline confirm to cancel cleanly: ${JSON.stringify(continueValue)}`);
 assert.equal(continueValue.hiddenAfterConfirm, true, `Expected continue section hidden after progress delete: ${JSON.stringify(continueValue)}`);
 assert.equal(searchValue.inputType, "text", `Expected custom text search input: ${JSON.stringify(searchValue)}`);
+assert.equal(searchValue.hiddenMatches, 0, "Поиск по названию скрытой книги должен быть пустым");
 assert.equal(searchValue.visibleAfterInput, true, `Expected library clear button visible after input: ${JSON.stringify(searchValue)}`);
 assert.equal(searchValue.clearHiddenAfterClick, true, `Expected library clear button hidden after click: ${JSON.stringify(searchValue)}`);
 assert.equal(searchValue.valueAfterClick, "", `Expected library search cleared: ${JSON.stringify(searchValue)}`);
-assert.ok(searchValue.afterFilterCount < searchValue.beforeCount, `Expected library search to filter cards: ${JSON.stringify(searchValue)}`);
+assert.equal(searchValue.afterFilterCount, 1, `Expected library search to find the available book: ${JSON.stringify(searchValue)}`);
 assert.equal(searchValue.countAfterClear, searchValue.beforeCount, `Expected library clear to restore cards: ${JSON.stringify(searchValue)}`);
 
 console.log("Browser library passed.", { before, hover, cardUx, controlUx, searchValue, continueValue });

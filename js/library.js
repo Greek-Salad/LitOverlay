@@ -229,7 +229,7 @@ class LitOverlayLibraryApp extends HTMLElement {
       { icon: book.finished ? "check-circle" : "refresh", text: book.finished ? "Завершено" : "В процессе", hint: "Статус произведения" },
       book.writtenDate ? { icon: "calendar", text: formatDate(book.writtenDate), hint: "Дата публикации" } : null,
       { icon: "book-open", text: formatChaptersCount(book.totalChapters ?? 1), hint: "Количество глав" },
-      { icon: "file-text", text: volumeText, hint: "Авторский лист — 40 000 печатных знаков", label: chars > 0 ? `Объём: ${volumeText}` : volumeText },
+      { icon: "file-text", text: volumeText, hint: "Авторский лист — 40\u00a0000 печатных знаков", label: chars > 0 ? `Объём: ${volumeText}` : volumeText },
       book.hasMedia ? { icon: "audio", text: "аудио", hint: "Есть аудио" } : null,
       book.hasHints ? { icon: "lightbulb", text: "подсказки", hint: "Есть подсказки" } : null
     ].filter(Boolean);

@@ -1,5 +1,6 @@
 {
     "id": "mondschein",
+    "published": true,
     "title": "От предвечной Тьмы к лунному Свету",
     "author": "Греческий Салат",
     "writtenDate": "2025-04-28",
@@ -9,7 +10,7 @@
     "finished": false,
     "hasPreface": true,
     "totalChapters": 40,
-    "charCount": 1395755,
+    "charCount": 1397194,
     "hasMedia": true,
     "hasHints": true,
     "ageRating": 18,

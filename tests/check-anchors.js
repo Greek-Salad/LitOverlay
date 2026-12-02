@@ -12,10 +12,10 @@
 
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { chapterCandidates } from "../js/core/utils.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const booksDir = join(root, "books");
 
 function normalizeSpaces(value) {
   return String(value ?? "").replace(/\s+/g, " ").trim();
@@ -90,21 +90,19 @@ function loadRules(bookPath, file, key) {
   return JSON.parse(readFileSync(path, "utf8"))[key] || [];
 }
 
-const problems = [];
-const stats = { books: 0, hints: 0, media: 0, files: 0 };
-
-for (const bookId of readdirSync(booksDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name)) {
-  const bookPath = join(booksDir, bookId);
+function checkBook(bookPath, bookId, problems, stats) {
   const hints = loadRules(bookPath, "hint-rules.json", "hints");
   const media = loadRules(bookPath, "media-rules.json", "media");
-  if (!hints && !media) continue;
+  if (!hints && !media) return;
   stats.books += 1;
 
   const chapterCache = new Map();
   const getChapter = (number) => {
     if (!chapterCache.has(number)) {
-      const file = join(bookPath, "chapters", `${String(number).padStart(2, "0")}.html`);
-      if (!existsSync(file)) {
+      const file = chapterCandidates(number)
+        .map((name) => join(bookPath, "chapters", name))
+        .find((path) => existsSync(path));
+      if (!file) {
         chapterCache.set(number, null);
       } else {
         const html = readFileSync(file, "utf8");
@@ -165,9 +163,22 @@ for (const bookId of readdirSync(booksDir, { withFileTypes: true }).filter((d) =
   }
 }
 
-if (problems.length) {
-  console.error(`Anchor check failed: ${problems.length} problem(s)\n`);
-  for (const problem of problems) console.error(`  ✗ ${problem}`);
-  process.exit(1);
+export function checkAnchors(booksDir) {
+  const problems = [];
+  const stats = { books: 0, hints: 0, media: 0, files: 0 };
+  for (const entry of readdirSync(booksDir, { withFileTypes: true })) {
+    if (entry.isDirectory()) checkBook(join(booksDir, entry.name), entry.name, problems, stats);
+  }
+  return { problems, stats };
 }
-console.log(`Anchor check passed: ${stats.books} book(s), ${stats.hints} hints, ${stats.media} media rules, ${stats.files} files.`);
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const { problems, stats } = checkAnchors(join(root, "books"));
+  if (problems.length) {
+    console.error(`Anchor check failed: ${problems.length} problem(s)\n`);
+    for (const problem of problems) console.error(`  ✗ ${problem}`);
+    process.exitCode = 1;
+  } else {
+    console.log(`Anchor check passed: ${stats.books} book(s), ${stats.hints} hints, ${stats.media} media rules, ${stats.files} files.`);
+  }
+}

@@ -12,7 +12,8 @@ export const LEGACY_KEYS = {
 export const V2_KEYS = {
   audio: "litoverlay:v2:audio",
   readState: "litoverlay:v2:readState",
-  library: "litoverlay:v2:library"
+  library: "litoverlay:v2:library",
+  tabPosition: "litoverlay:v2:tabPosition"
 };
 
 export const DEFAULT_READER_SETTINGS = {
@@ -39,9 +40,9 @@ export const STANDARD_THEMES = {
 
 const AGE_GATE_TTL = 24 * 60 * 60 * 1000;
 
-function readJson(key, fallback, warnings = []) {
+function readJson(key, fallback, warnings = [], storage = "localStorage") {
   try {
-    const raw = localStorage.getItem(key);
+    const raw = globalThis[storage].getItem(key);
     if (raw === null) return fallback;
     return JSON.parse(raw);
   } catch (error) {
@@ -144,12 +145,25 @@ export function saveBookProgress(bookId, entry) {
     timestamp: Number(entry.timestamp) || Date.now()
   };
   saveReadingProgress(progress);
+  try {
+    sessionStorage.setItem(V2_KEYS.tabPosition, JSON.stringify({ bookId, ...progress[bookId] }));
+  } catch { /* Общая закладка в localStorage уже записана. */ }
+}
+
+export function reloadScrollPercent(bookId, chapter, savedProgress) {
+  if (!savedProgress) return 0;
+  const tab = readJson(V2_KEYS.tabPosition, null, [], "sessionStorage");
+  if (tab?.bookId === bookId && tab.chapter === chapter) return clamp(tab.scrollPercent, 0, 100);
+  return savedProgress.chapter === chapter ? savedProgress.scrollPercent : 0;
 }
 
 export function clearBookProgress(bookId) {
   const progress = loadReadingProgress().value;
   delete progress[bookId];
   saveReadingProgress(progress);
+  if (readJson(V2_KEYS.tabPosition, null, [], "sessionStorage")?.bookId === bookId) {
+    sessionStorage.removeItem(V2_KEYS.tabPosition);
+  }
 }
 
 export function hasMeaningfulProgress(entry) {

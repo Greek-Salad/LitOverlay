@@ -6,6 +6,7 @@ import {
   loadReadState,
   loadReaderSettings,
   loadReadingProgress,
+  reloadScrollPercent,
   markBookCompleted,
   saveBookProgress,
   saveHighlightedParagraph,
@@ -18,7 +19,6 @@ import {
   $$,
   bookUrl,
   clamp,
-  debounce,
   escapeHtml,
   getBookIdFromLocation,
   parseHex,
@@ -45,7 +45,7 @@ class LitOverlayReaderApp extends HTMLElement {
   constructor() {
     super();
     this.theme = new ThemeController();
-    this.bookId = getBookIdFromLocation() || "mondschein";
+    this.bookId = getBookIdFromLocation();
     this.currentChapter = null;
     this.warnings = [];
     this.titleLoadingRunning = false;
@@ -55,11 +55,15 @@ class LitOverlayReaderApp extends HTMLElement {
     this.titleRetryAttempts = 0;
     this.progressFrame = 0;
     this.navToken = 0;
-    this.saveProgress = debounce(() => this.persistProgress(), 1000);
+    this.progressSaveTimer = 0;
     this.lightbox = new ImageLightbox();
   }
 
   connectedCallback() {
+    if (!this.bookId) {
+      window.location.replace("./index.html");
+      return;
+    }
     this.renderShell();
     this.theme.init();
     this.bindShell();
@@ -258,13 +262,21 @@ class LitOverlayReaderApp extends HTMLElement {
     });
     this.nodes.readingArea.addEventListener("scroll", () => {
       this.queueProgressUpdate();
-      this.saveProgress();
+      window.clearTimeout(this.progressSaveTimer);
+      this.progressSaveTimer = window.setTimeout(() => this.persistProgress(), 1000);
     });
     this.lightbox.attach(this.nodes.content);
     document.addEventListener("keydown", (event) => this.handleGlobalKeys(event));
     window.addEventListener("beforeunload", () => this.audio?.pauseAll());
+    const flushPendingProgress = () => {
+      if (this.progressSaveTimer && !this.nodes.loading.classList.contains("visible")) this.persistProgress();
+    };
+    window.addEventListener("pagehide", flushPendingProgress);
     document.addEventListener("visibilitychange", () => {
-      if (document.hidden) return;
+      if (document.hidden) {
+        flushPendingProgress();
+        return;
+      }
       // Возвращение на вкладку (например, утром после ночной заморозки):
       // добираем главы и заголовки, не дожившие до конца фоновой загрузки.
       this.titleRetryAttempts = 0;
@@ -326,12 +338,16 @@ class LitOverlayReaderApp extends HTMLElement {
   async openInitialChapter() {
     const params = new URLSearchParams(window.location.search);
     const requested = parseChapterNumber(params.get("chapter"));
-    const scroll = Number(params.get("scroll"));
+    const progress = loadReadingProgress().value[this.bookId];
     if (requested !== null) {
-      await this.goToChapter(requested, { scrollPercent: Number.isFinite(scroll) ? scroll : 0 });
+      let scrollPercent = Number(params.get("scroll"));
+      const reloading = performance.getEntriesByType("navigation")[0]?.type === "reload";
+      if (reloading && !params.has("scroll") && params.get("start") !== "1") {
+        scrollPercent = reloadScrollPercent(this.bookId, requested, progress);
+      }
+      await this.goToChapter(requested, { scrollPercent });
       return;
     }
-    const progress = loadReadingProgress().value[this.bookId];
     if (hasMeaningfulProgress(progress)) {
       const title = progress.chapter === 0 ? "Предисловие" : `Глава ${progress.chapter}`;
       const result = await showResumeModal(progress, title);
@@ -365,6 +381,8 @@ class LitOverlayReaderApp extends HTMLElement {
   async goToChapter(chapterNumber, options = {}) {
     // Guard against overlapping navigations: only the most recent request may touch the DOM.
     const token = ++this.navToken;
+    window.clearTimeout(this.progressSaveTimer);
+    this.progressSaveTimer = 0;
     this.nodes.loading.classList.add("visible");
     this.search?.clear();
     this.hints?.destroy();
@@ -406,9 +424,9 @@ class LitOverlayReaderApp extends HTMLElement {
       this.setupParagraphHighlighting();
       this.updateNavigation();
       this.loadNeighbors(number);
-      this.updateUrl(number);
+      history.replaceState(null, "", bookUrl(this.bookId, number));
       await this.restoreScroll(options.scrollPercent || 0);
-      this.persistProgress();
+      if (token === this.navToken) this.persistProgress();
     } catch (error) {
       if (token === this.navToken) this.renderError(error);
     } finally {
@@ -416,17 +434,11 @@ class LitOverlayReaderApp extends HTMLElement {
     }
   }
 
-  updateUrl(number) {
-    const params = new URLSearchParams();
-    params.set("id", this.bookId);
-    params.set("chapter", String(number));
-    history.replaceState(null, "", `./book.html?${params.toString()}`);
-  }
-
   async restoreScroll(percent) {
-    await new Promise((resolve) => requestAnimationFrame(resolve));
-    const ratio = clamp(percent, 0, 100) / 100;
     const token = this.navToken;
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    if (token !== this.navToken) return;
+    const ratio = clamp(percent, 0, 100) / 100;
     const apply = () => {
       if (token !== this.navToken) return;
       const max = Math.max(0, this.nodes.readingArea.scrollHeight - this.nodes.readingArea.clientHeight);
@@ -679,13 +691,13 @@ class LitOverlayReaderApp extends HTMLElement {
   }
 
   persistProgress() {
+    window.clearTimeout(this.progressSaveTimer);
+    this.progressSaveTimer = 0;
     if (this.currentChapter === null) return;
     const max = Math.max(1, this.nodes.readingArea.scrollHeight - this.nodes.readingArea.clientHeight);
-    const percent = Math.round((this.nodes.readingArea.scrollTop / max) * 100);
     saveBookProgress(this.bookId, {
       chapter: this.currentChapter,
-      scrollPercent: percent,
-      timestamp: Date.now()
+      scrollPercent: Math.round(this.nodes.readingArea.scrollTop / max * 100)
     });
   }
 
@@ -923,6 +935,7 @@ class LitOverlayReaderApp extends HTMLElement {
             <summary>Технические детали</summary>
             <pre>${escapeHtml(error?.stack || "")}</pre>
           </details>
+          <a class="text-btn" href="./index.html">В библиотеку</a>
           <button class="text-btn" type="button" data-reload>Обновить страницу</button>
         </div>
       `;

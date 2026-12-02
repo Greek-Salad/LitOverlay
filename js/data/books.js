@@ -13,23 +13,25 @@ export function needsAgeGate(book) {
 
 export async function loadLibraryBooks() {
   const index = await fetchJson("./books/index.json");
-  const books = Array.isArray(index.books) ? index.books : [];
-  if (books.every((book) => typeof book === "string")) {
-    const infos = await Promise.all(books.map(async (bookId) => {
-      const info = await loadBookInfo(bookId);
-      return { ...info, id: info.id || bookId, folderId: bookId };
-    }));
-    return { lastUpdated: index.lastUpdated ?? null, books: infos };
-  }
-  return {
-    lastUpdated: index.lastUpdated ?? null,
-    books: books.map((book) => ({ ...book, folderId: book.id }))
-  };
+  const entries = Array.isArray(index.books) ? index.books : [];
+  const results = await Promise.allSettled(entries.map(async (entry) => {
+    if (typeof entry === "string") return loadBookInfo(entry);
+    // В старых индексах часть метаданных находится в самой записи книги.
+    const info = await loadBookInfo(entry.id);
+    return { ...entry, ...info };
+  }));
+  const books = results
+    .filter((result) => result.status === "fulfilled" && result.value.published)
+    .map((result) => result.value);
+  return { lastUpdated: index.lastUpdated ?? null, books };
 }
 
 export async function loadBookInfo(bookId) {
   const info = await fetchJson(`./books/${bookId}/info.json`);
-  return { ...info, id: info.id || bookId, folderId: bookId };
+  if (!info || typeof info !== "object" || Array.isArray(info)) {
+    throw new Error(`Некорректные метаданные книги «${bookId}»`);
+  }
+  return { ...info, id: info.id || bookId, folderId: bookId, published: info.published !== false };
 }
 
 export async function loadMediaRules(bookId) {

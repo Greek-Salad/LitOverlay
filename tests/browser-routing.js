@@ -2,12 +2,6 @@ import assert from "node:assert/strict";
 
 const endpoint = process.env.CDP_ENDPOINT || "http://127.0.0.1:9222/json";
 const baseUrl = process.env.BROWSER_TEST_BASE_URL || "http://127.0.0.1:8000";
-const books = [
-  { id: "hellfire", title: "Гореть тебе в Аду" },
-  { id: "train", title: "Весьма странная гармония" },
-  { id: "mondschein", title: "От предвечной Тьмы к лунному Свету" },
-  { id: "digitalfever", title: "Цифровая лихорадка" }
-];
 
 const pages = await fetch(endpoint).then((response) => response.json());
 const page = pages.find((item) => item.type === "page");
@@ -68,7 +62,7 @@ await send("Emulation.setDeviceMetricsOverride", {
   deviceScaleFactor: 1,
   mobile: false
 });
-await send("Page.addScriptToEvaluateOnNewDocument", {
+const seed = await send("Page.addScriptToEvaluateOnNewDocument", {
   source: `
     localStorage.setItem("ageGateConfirmed", JSON.stringify(true));
     localStorage.setItem("ageGateConfirmedTimestamp", JSON.stringify(Date.now()));
@@ -80,24 +74,26 @@ await send("Page.addScriptToEvaluateOnNewDocument", {
 await send("Page.navigate", { url: `${baseUrl}/` });
 await waitFor("document.readyState === 'complete'");
 await waitFor("Boolean(document.querySelector('lo-library-app'))");
-await waitFor("document.querySelectorAll('.book-card').length >= 4");
+await waitFor("Boolean(document.querySelector('.book-title-link'))");
 const rootValue = await evaluate(`({
   pathname: window.location.pathname,
   hasLibrary: Boolean(document.querySelector('lo-library-app')),
-  cards: document.querySelectorAll('.book-card').length,
+  books: [...document.querySelectorAll('.book-title-link')].map((link) => ({
+    id: new URL(link.href).searchParams.get('id'), title: link.textContent.trim()
+  })),
   directoryListingTitle: document.querySelector('h1')?.textContent || ''
 })`);
 assert.equal(rootValue.hasLibrary, true, `Expected root URL to render library app: ${JSON.stringify(rootValue)}`);
-assert.ok(rootValue.cards >= 4, `Expected root URL to render book cards: ${JSON.stringify(rootValue)}`);
+assert.ok(rootValue.books.length > 0, `Expected root URL to render book cards: ${JSON.stringify(rootValue)}`);
 assert.doesNotMatch(rootValue.directoryListingTitle, /Index of/i, `Expected root URL not to show directory listing: ${JSON.stringify(rootValue)}`);
 
 const results = [];
 let shortFooterChecks = 0;
-for (const book of books) {
+for (const book of rootValue.books) {
   await send("Page.navigate", { url: `${baseUrl}/book.html?id=${book.id}` });
   await waitFor("document.readyState === 'complete'");
   await waitFor("document.querySelector('lo-reader-app')?.bookId && !document.querySelector('.age-gate-card')");
-  await waitFor(`document.title.includes(${JSON.stringify(book.title)}) || document.querySelector('.error-state')`);
+  await waitFor("document.querySelector('[data-chapter-content] h2, [data-chapter-content] h1, .error-state')");
   const value = await evaluate(`(() => {
     const app = document.querySelector('lo-reader-app');
     return {
@@ -134,6 +130,7 @@ await send("Emulation.setDeviceMetricsOverride", {
 await send("Page.navigate", { url: `${baseUrl}/book.html?id=hellfire` });
 await waitFor("document.readyState === 'complete'");
 await waitFor("document.querySelector('lo-reader-app')?.bookId === 'hellfire' && !document.querySelector('.age-gate-card')");
+await waitFor("document.querySelector('lo-reader-app')?.currentChapter === 0 && !document.querySelector('[data-loading]').classList.contains('visible')");
 await evaluate(`(() => {
   const area = document.querySelector('[data-reading-area]');
   area.scrollTop = area.scrollHeight;
@@ -167,6 +164,41 @@ assert.equal(mobileFooter.appSeparatorPosition, "fixed", `Expected fixed global 
 assert.equal(mobileFooter.appSeparatorPointerEvents, "none", `Expected non-interactive global mobile system separator: ${JSON.stringify(mobileFooter)}`);
 assert.notEqual(mobileFooter.appSeparatorBackground, "rgba(0, 0, 0, 0)", `Expected visible global mobile system separator: ${JSON.stringify(mobileFooter)}`);
 assert.equal(mobileFooter.mobileSearchButton, false, `Expected reader mobile search toggle removed: ${JSON.stringify(mobileFooter)}`);
+
+// Независимый заход по ссылке, перезагрузка той же вкладки и команда «Сначала».
+await send("Page.removeScriptToEvaluateOnNewDocument", { identifier: seed.identifier });
+const chapterUrl = `${baseUrl}/book.html?id=hellfire&chapter=1`;
+const ready = "document.querySelector('lo-reader-app')?.currentChapter === 1 && !document.querySelector('[data-loading]').classList.contains('visible')";
+const scrollToPercent = async (percent) => {
+  await evaluate(`(() => {
+    const area = document.querySelector('[data-reading-area]');
+    area.scrollTop = (area.scrollHeight - area.clientHeight) * ${percent} / 100;
+  })()`);
+  await waitFor(`document.querySelector('[data-progress]').textContent === '${percent}%'`);
+};
+const reloadAt = async (percent) => {
+  // Метка отличает новую страницу от старой в момент асинхронной навигации CDP.
+  await evaluate("window.beforeProgressReload = true");
+  await send("Page.reload");
+  await waitFor(`!window.beforeProgressReload && ${ready}`);
+  assert.equal(await evaluate("document.querySelector('[data-progress]').textContent"), `${percent}%`);
+  assert.equal(await evaluate("JSON.parse(localStorage.getItem('readingProgress')).hellfire.scrollPercent"), percent);
+};
+await send("Page.navigate", { url: chapterUrl });
+await waitFor(ready);
+await scrollToPercent(47);
+await waitFor("JSON.parse(localStorage.getItem('readingProgress')).hellfire.scrollPercent === 47");
+await reloadAt(47);
+await scrollToPercent(63);
+await reloadAt(63); // Обновление до срабатывания секундного таймера сохранения.
+await send("Page.navigate", { url: `${baseUrl}/index.html` });
+await waitFor("document.querySelector('.book-title-link')");
+await send("Page.navigate", { url: chapterUrl });
+await waitFor(`${ready} && document.querySelector('[data-progress]').textContent === '0%'`);
+await send("Page.navigate", { url: chapterUrl + "&scroll=28" });
+await waitFor(`${ready} && document.querySelector('[data-progress]').textContent === '28%'`);
+await send("Page.navigate", { url: chapterUrl + "&start=1" });
+await waitFor(`${ready} && document.querySelector('[data-progress]').textContent === '0%'`);
 
 socket.close();
 
