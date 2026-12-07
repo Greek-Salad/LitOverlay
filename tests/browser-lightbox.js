@@ -131,6 +131,34 @@ const value = await evaluate(`(async () => {
   };
 })()`);
 
+// Reuse a decoded chapter image so an immediately ready replacement cannot lose its anchor.
+await evaluate(`(async () => {
+  const { MediaInjector } = await import("./js/reader/media.js");
+  const loaded = document.querySelector("[data-chapter-content] img");
+  await loaded.decode();
+  const src = loaded.currentSrc;
+  const host = document.createElement("section");
+  host.id = "test-media-instead";
+  host.innerHTML = "<p>До</p><p>Снимки</p><p>Запасной текст</p><p>После</p>";
+  document.body.append(host);
+  const rule = { chapter: 1, type: "image", position: "instead" };
+  new MediaInjector({
+    rules: [
+      { ...rule, id: "cached", anchor: "Снимки", src: [src, src] },
+      { ...rule, id: "broken", anchor: "Запасной текст", src: [src, "data:image/png;base64,AA=="] }
+    ],
+    reportWarning: warning => { host.dataset.warning = warning.type + ":" + warning.id; }
+  }).apply(1, host);
+})()`);
+await waitFor(`document.querySelector("#test-media-instead figure:not([hidden]) img")?.naturalWidth > 0 &&
+  document.querySelector("#test-media-instead")?.dataset.warning === "media-file:broken:1"`);
+const replacement = await evaluate(`(() => {
+  const host = document.querySelector("#test-media-instead");
+  const order = Array.from(host.children, el => el.tagName === "FIGURE" ? el.querySelectorAll("img").length : el.textContent);
+  host.remove();
+  return order;
+})()`);
+assert.deepEqual(replacement, ["До", 2, "Запасной текст", "После"]);
 socket.close();
 
 assert.equal(value.opened, true, `Expected lightbox to open on image click: ${JSON.stringify(value)}`);

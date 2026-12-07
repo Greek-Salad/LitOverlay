@@ -404,7 +404,9 @@ class LitOverlayReaderApp extends HTMLElement {
       this.nodes.content.innerHTML = html;
       rewriteChapterMediaPaths(this.nodes.content, this.bookId);
       this.currentChapter = number;
-      const reportWarning = (warning) => this.reportWarning(warning);
+      const reportWarning = (warning) => {
+        if (token === this.navToken) this.reportWarning(warning);
+      };
       if (number > 0) {
         new MediaInjector({
           bookId: this.bookId,

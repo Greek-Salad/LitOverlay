@@ -21,9 +21,12 @@ export class MediaInjector {
         });
         continue;
       }
-      const node = rule.type === "audio" ? this.createAudio(rule) : this.createImages(rule, target, chapterNumber);
-      if (!node) continue;
-      this.insert(rule.position, target, node);
+      if (rule.type === "audio") {
+        const launcher = this.createAudio(rule);
+        if (launcher) this.insert(rule.position, target, launcher);
+      } else {
+        this.insertImages(rule, target, chapterNumber);
+      }
     }
   }
 
@@ -40,17 +43,19 @@ export class MediaInjector {
     return this.audioController.createLauncher(track);
   }
 
-  createImages(rule, target, chapterNumber) {
+  insertImages(rule, target, chapterNumber) {
     const figure = document.createElement("figure");
     figure.className = "media-container media-figure";
     if (rule.width) figure.style.width = rule.width;
+    const replacing = rule.position === "instead";
+    const loads = [];
+    figure.hidden = replacing;
     for (const [index, src] of (rule.src || []).entries()) {
       const resolvedSrc = resolveMediaPath(this.bookId, src);
       const img = document.createElement("img");
       img.className = "media-image";
-      img.src = resolvedSrc;
       img.alt = rule.alt || rule.caption || `Иллюстрация ${index + 1}`;
-      img.loading = rule.position === "instead" ? "eager" : "lazy";
+      img.loading = replacing ? "eager" : "lazy";
       if (rule.width) img.style.width = rule.width;
       if (rule.height) img.style.height = rule.height;
       img.addEventListener("error", () => {
@@ -62,6 +67,13 @@ export class MediaInjector {
           src: resolvedSrc
         });
       }, { once: true });
+      if (replacing) {
+        loads.push(new Promise((resolve, reject) => {
+          img.addEventListener("load", resolve, { once: true });
+          img.addEventListener("error", reject, { once: true });
+        }));
+      }
+      img.src = resolvedSrc;
       figure.append(img);
     }
     if (rule.caption) {
@@ -70,34 +82,15 @@ export class MediaInjector {
       caption.textContent = rule.caption;
       figure.append(caption);
     }
-    if (rule.position === "instead") this.handleInstead(figure, target, rule, chapterNumber);
-    return figure;
+    if (replacing && !figure.hasChildNodes()) return;
+    this.insert(rule.position, target, figure);
+    if (replacing) this.handleInstead(figure, target, rule, chapterNumber, loads);
   }
 
-  handleInstead(figure, target, rule, chapterNumber) {
-    figure.hidden = true;
+  async handleInstead(figure, target, rule, chapterNumber, loads) {
     target.dataset.mediaFallback = "true";
-    const images = Array.from(figure.querySelectorAll("img"));
-    if (!images.length) {
-      target.remove();
-      figure.hidden = false;
-      return;
-    }
-    let settled = 0;
-    let failed = false;
-    const finish = () => {
-      settled += 1;
-      if (settled < images.length) return;
-      window.clearTimeout(timer);
-      if (failed) {
-        figure.remove();
-      } else {
-        target.remove();
-        figure.hidden = false;
-      }
-    };
     const timer = window.setTimeout(() => {
-      failed = true;
+      figure.remove();
       this.reportWarning({
         type: "media-timeout",
         id: rule.id || rule.type || "media",
@@ -105,21 +98,16 @@ export class MediaInjector {
         anchor: rule.anchor,
         src: (rule.src || []).join(", ")
       });
-      figure.remove();
     }, 10000);
-    for (const img of images) {
-      img.addEventListener("load", () => {
-        finish();
-      }, { once: true });
-      img.addEventListener("error", () => {
-        failed = true;
-        finish();
-      }, { once: true });
-      if (img.complete) {
-        // Cached image already settled: load/error fired before we subscribed.
-        if (img.naturalWidth === 0) failed = true;
-        finish();
-      }
+    try {
+      await Promise.all(loads);
+      if (!figure.parentNode) return; // A timeout already discarded this replacement.
+      figure.hidden = false;
+      target.remove();
+    } catch {
+      figure.remove(); // The individual image reports the failed file. Keep the paragraph.
+    } finally {
+      window.clearTimeout(timer);
     }
   }
 
